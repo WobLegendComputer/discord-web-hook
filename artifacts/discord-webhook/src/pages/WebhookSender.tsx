@@ -5,7 +5,7 @@ import {
   ChevronDown, ChevronUp, LayoutTemplate, GripVertical, X,
   Clock, CalendarClock, CheckCircle2, XCircle,
   BookMarked, BookmarkPlus, FolderOpen,
-  Zap, Radio,
+  Zap, Radio, History, Eraser,
 } from "lucide-react";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
@@ -52,6 +52,16 @@ interface ScheduledMessage {
   firedAt?: number;
 }
 
+interface SentRecord {
+  id: string;
+  webhookName: string;
+  sentAt: number;
+  previewText: string;
+  status: "success" | "failed";
+  error?: string;
+  scheduled?: boolean;
+}
+
 // ─── Storage ────────────────────────────────────────────────────────────────
 
 const WEBHOOKS_KEY  = "discord_webhooks";
@@ -72,6 +82,13 @@ function loadTemplates(): Template[] {
   try { return JSON.parse(localStorage.getItem(TEMPLATES_KEY) ?? "[]"); } catch { return []; }
 }
 function saveTemplates(t: Template[]) { localStorage.setItem(TEMPLATES_KEY, JSON.stringify(t)); }
+
+const HISTORY_KEY = "discord_send_history";
+const HISTORY_MAX = 100;
+function loadHistory(): SentRecord[] {
+  try { return JSON.parse(localStorage.getItem(HISTORY_KEY) ?? "[]"); } catch { return []; }
+}
+function saveHistory(h: SentRecord[]) { localStorage.setItem(HISTORY_KEY, JSON.stringify(h)); }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -165,6 +182,10 @@ export default function WebhookSender() {
   const [ticker, setTicker] = useState(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  // send history
+  const [sentHistory, setSentHistory] = useState<SentRecord[]>(loadHistory);
+  const [historyOpen, setHistoryOpen] = useState(true);
+
   // ── persist webhooks ──
   useEffect(() => {
     saveWebhooks(webhooks);
@@ -178,6 +199,9 @@ export default function WebhookSender() {
 
   // ── persist templates ──
   useEffect(() => { saveTemplates(templates); }, [templates]);
+
+  // ── persist history ──
+  useEffect(() => { saveHistory(sentHistory); }, [sentHistory]);
 
   // ── polling loop (every 10s) ──
   useEffect(() => {
@@ -199,22 +223,42 @@ export default function WebhookSender() {
           body: JSON.stringify(msg.payload),
         });
         const ok = res.ok || res.status === 204;
+        const firedAt = Date.now();
         setScheduled((prev) =>
           prev.map((s) =>
             s.id === msg.id
-              ? { ...s, status: ok ? "sent" : "failed", firedAt: Date.now(),
+              ? { ...s, status: ok ? "sent" : "failed", firedAt,
                   error: ok ? undefined : `HTTP ${res.status}` }
               : s
           )
         );
+        setSentHistory((prev) => [{
+          id: crypto.randomUUID(),
+          webhookName: msg.webhookName,
+          sentAt: firedAt,
+          previewText: msg.previewText,
+          status: ok ? "success" : "failed",
+          error: ok ? undefined : `HTTP ${res.status}`,
+          scheduled: true,
+        }, ...prev].slice(0, HISTORY_MAX));
         if (ok) toast.success(`Scheduled message sent to ${msg.webhookName}!`);
         else toast.error(`Scheduled send failed for ${msg.webhookName}`);
       } catch {
+        const firedAt = Date.now();
         setScheduled((prev) =>
           prev.map((s) =>
-            s.id === msg.id ? { ...s, status: "failed", firedAt: Date.now(), error: "Network error" } : s
+            s.id === msg.id ? { ...s, status: "failed", firedAt, error: "Network error" } : s
           )
         );
+        setSentHistory((prev) => [{
+          id: crypto.randomUUID(),
+          webhookName: msg.webhookName,
+          sentAt: firedAt,
+          previewText: msg.previewText,
+          status: "failed",
+          error: "Network error",
+          scheduled: true,
+        }, ...prev].slice(0, HISTORY_MAX));
         toast.error(`Network error sending to ${msg.webhookName}`);
       }
     });
@@ -357,14 +401,29 @@ export default function WebhookSender() {
       const body = JSON.stringify(payload);
       const headers = { "Content-Type": "application/json" };
 
+      const previewText = ((payload.content as string | undefined) ??
+        (embedEnabled ? (embedTitle || embedDescription || "Embed") : "—")).slice(0, 80);
+      const nowTs = Date.now();
+
       if (broadcastMode && activeWebhooks.length > 1) {
         const results = await Promise.allSettled(
           activeWebhooks.map((w) => fetch(w.url, { method: "POST", headers, body }))
         );
-        const okCount = results.filter(
-          (r) => r.status === "fulfilled" && (r.value.ok || r.value.status === 204)
-        ).length;
-        const failCount = activeWebhooks.length - okCount;
+        const records: SentRecord[] = await Promise.all(
+          activeWebhooks.map(async (w, i) => {
+            const r = results[i];
+            if (r.status === "fulfilled" && (r.value.ok || r.value.status === 204)) {
+              return { id: crypto.randomUUID(), webhookName: w.name, sentAt: nowTs, previewText, status: "success" as const };
+            }
+            const errMsg = r.status === "rejected"
+              ? "Network error"
+              : `HTTP ${r.value.status}`;
+            return { id: crypto.randomUUID(), webhookName: w.name, sentAt: nowTs, previewText, status: "failed" as const, error: errMsg };
+          })
+        );
+        setSentHistory((prev) => [...records, ...prev].slice(0, HISTORY_MAX));
+        const okCount = records.filter((r) => r.status === "success").length;
+        const failCount = records.length - okCount;
         if (failCount === 0) {
           toast.success(`Sent to all ${okCount} channels!`);
           setMessage("");
@@ -375,10 +434,19 @@ export default function WebhookSender() {
         const w = activeWebhooks[0];
         const res = await fetch(w.url, { method: "POST", headers, body });
         if (res.ok || res.status === 204) {
+          setSentHistory((prev) => [
+            { id: crypto.randomUUID(), webhookName: w.name, sentAt: nowTs, previewText, status: "success" },
+            ...prev,
+          ].slice(0, HISTORY_MAX));
           toast.success(`Message sent to ${w.name}!`);
           setMessage("");
         } else {
           const err = await res.json().catch(() => ({}));
+          const errMsg = `HTTP ${res.status}: ${err.message ?? res.statusText}`;
+          setSentHistory((prev) => [
+            { id: crypto.randomUUID(), webhookName: w.name, sentAt: nowTs, previewText, status: "failed", error: errMsg },
+            ...prev,
+          ].slice(0, HISTORY_MAX));
           toast.error(`Discord error ${res.status}: ${err.message ?? res.statusText}`);
         }
       }
@@ -1028,6 +1096,76 @@ export default function WebhookSender() {
                     </div>
                   ))}
                 </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* ── Send History card ──────────────────────────────────────────── */}
+        <div className="bg-card border border-border rounded-2xl shadow-lg overflow-hidden">
+          <button
+            onClick={() => setHistoryOpen((v) => !v)}
+            className="w-full flex items-center justify-between px-5 py-4 hover:bg-muted/30 transition-colors"
+          >
+            <div className="flex items-center gap-2">
+              <History className="w-4 h-4 text-muted-foreground" />
+              <span className="text-sm font-semibold text-foreground">Send History</span>
+              {sentHistory.length > 0 && (
+                <span className="text-xs px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground">
+                  {sentHistory.length}
+                </span>
+              )}
+            </div>
+            {historyOpen ? <ChevronUp className="w-4 h-4 text-muted-foreground" /> : <ChevronDown className="w-4 h-4 text-muted-foreground" />}
+          </button>
+
+          {historyOpen && (
+            <div className="px-5 pb-5 space-y-2 border-t border-border pt-4">
+              {sentHistory.length === 0 ? (
+                <p className="text-sm text-muted-foreground/60 text-center py-4">
+                  No messages sent yet — history will appear here.
+                </p>
+              ) : (
+                <>
+                  <div className="flex justify-end mb-1">
+                    <button
+                      onClick={() => setSentHistory([])}
+                      className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-destructive transition-colors"
+                    >
+                      <Eraser className="w-3 h-3" /> Clear history
+                    </button>
+                  </div>
+                  <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                    {sentHistory.map((r) => (
+                      <div key={r.id}
+                        className={`flex items-start gap-3 px-3 py-2.5 rounded-lg border text-xs ${
+                          r.status === "success"
+                            ? "border-green-500/20 bg-green-500/5"
+                            : "border-red-500/20 bg-red-500/5"
+                        }`}
+                      >
+                        {r.status === "success"
+                          ? <CheckCircle2 className="w-3.5 h-3.5 text-green-400 shrink-0 mt-0.5" />
+                          : <XCircle    className="w-3.5 h-3.5 text-red-400   shrink-0 mt-0.5" />}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-medium text-foreground truncate">{r.webhookName}</span>
+                            {r.scheduled && (
+                              <span className="flex items-center gap-0.5 text-[10px] text-yellow-400/80">
+                                <CalendarClock className="w-2.5 h-2.5" /> scheduled
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-muted-foreground truncate mt-0.5">{r.previewText}</p>
+                          {r.error && <p className="text-red-400/80 mt-0.5">{r.error}</p>}
+                        </div>
+                        <span className="text-muted-foreground/50 shrink-0 whitespace-nowrap">
+                          {new Date(r.sentAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </>
               )}
             </div>
           )}
