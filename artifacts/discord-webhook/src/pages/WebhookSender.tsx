@@ -5,7 +5,7 @@ import {
   ChevronDown, ChevronUp, LayoutTemplate, GripVertical, X,
   Clock, CalendarClock, CheckCircle2, XCircle,
   BookMarked, BookmarkPlus, FolderOpen,
-  Zap, Radio, History, Eraser,
+  Zap, Radio, History, Eraser, RotateCcw,
 } from "lucide-react";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
@@ -55,8 +55,10 @@ interface ScheduledMessage {
 interface SentRecord {
   id: string;
   webhookName: string;
+  webhookUrl: string;
   sentAt: number;
   previewText: string;
+  payload: Record<string, unknown>;
   status: "success" | "failed";
   error?: string;
   scheduled?: boolean;
@@ -235,8 +237,10 @@ export default function WebhookSender() {
         setSentHistory((prev) => [{
           id: crypto.randomUUID(),
           webhookName: msg.webhookName,
+          webhookUrl: msg.webhookUrl,
           sentAt: firedAt,
           previewText: msg.previewText,
+          payload: msg.payload,
           status: ok ? "success" : "failed",
           error: ok ? undefined : `HTTP ${res.status}`,
           scheduled: true,
@@ -253,8 +257,10 @@ export default function WebhookSender() {
         setSentHistory((prev) => [{
           id: crypto.randomUUID(),
           webhookName: msg.webhookName,
+          webhookUrl: msg.webhookUrl,
           sentAt: firedAt,
           previewText: msg.previewText,
+          payload: msg.payload,
           status: "failed",
           error: "Network error",
           scheduled: true,
@@ -413,12 +419,12 @@ export default function WebhookSender() {
           activeWebhooks.map(async (w, i) => {
             const r = results[i];
             if (r.status === "fulfilled" && (r.value.ok || r.value.status === 204)) {
-              return { id: crypto.randomUUID(), webhookName: w.name, sentAt: nowTs, previewText, status: "success" as const };
+              return { id: crypto.randomUUID(), webhookName: w.name, webhookUrl: w.url, sentAt: nowTs, previewText, payload, status: "success" as const };
             }
             const errMsg = r.status === "rejected"
               ? "Network error"
               : `HTTP ${r.value.status}`;
-            return { id: crypto.randomUUID(), webhookName: w.name, sentAt: nowTs, previewText, status: "failed" as const, error: errMsg };
+            return { id: crypto.randomUUID(), webhookName: w.name, webhookUrl: w.url, sentAt: nowTs, previewText, payload, status: "failed" as const, error: errMsg };
           })
         );
         setSentHistory((prev) => [...records, ...prev].slice(0, HISTORY_MAX));
@@ -435,7 +441,7 @@ export default function WebhookSender() {
         const res = await fetch(w.url, { method: "POST", headers, body });
         if (res.ok || res.status === 204) {
           setSentHistory((prev) => [
-            { id: crypto.randomUUID(), webhookName: w.name, sentAt: nowTs, previewText, status: "success" },
+            { id: crypto.randomUUID(), webhookName: w.name, webhookUrl: w.url, sentAt: nowTs, previewText, payload, status: "success" },
             ...prev,
           ].slice(0, HISTORY_MAX));
           toast.success(`Message sent to ${w.name}!`);
@@ -444,7 +450,7 @@ export default function WebhookSender() {
           const err = await res.json().catch(() => ({}));
           const errMsg = `HTTP ${res.status}: ${err.message ?? res.statusText}`;
           setSentHistory((prev) => [
-            { id: crypto.randomUUID(), webhookName: w.name, sentAt: nowTs, previewText, status: "failed", error: errMsg },
+            { id: crypto.randomUUID(), webhookName: w.name, webhookUrl: w.url, sentAt: nowTs, previewText, payload, status: "failed", error: errMsg },
             ...prev,
           ].slice(0, HISTORY_MAX));
           toast.error(`Discord error ${res.status}: ${err.message ?? res.statusText}`);
@@ -494,6 +500,41 @@ export default function WebhookSender() {
 
   const clearHistory = () => {
     setScheduled((prev) => prev.filter((s) => s.status === "pending"));
+  };
+
+  // ── retry a failed send ──
+  const handleRetry = async (record: SentRecord) => {
+    const nowTs = Date.now();
+    try {
+      const res = await fetch(record.webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(record.payload),
+      });
+      const ok = res.ok || res.status === 204;
+      const newRecord: SentRecord = {
+        ...record,
+        id: crypto.randomUUID(),
+        sentAt: nowTs,
+        status: ok ? "success" : "failed",
+        error: ok ? undefined : `HTTP ${res.status}`,
+        scheduled: false,
+      };
+      setSentHistory((prev) => [newRecord, ...prev].slice(0, HISTORY_MAX));
+      if (ok) toast.success(`Retry succeeded — sent to ${record.webhookName}!`);
+      else toast.error(`Retry failed for ${record.webhookName}: HTTP ${res.status}`);
+    } catch {
+      const newRecord: SentRecord = {
+        ...record,
+        id: crypto.randomUUID(),
+        sentAt: nowTs,
+        status: "failed",
+        error: "Network error",
+        scheduled: false,
+      };
+      setSentHistory((prev) => [newRecord, ...prev].slice(0, HISTORY_MAX));
+      toast.error("Network error on retry.");
+    }
   };
 
   // ── embed helpers ──
@@ -1159,9 +1200,20 @@ export default function WebhookSender() {
                           <p className="text-muted-foreground truncate mt-0.5">{r.previewText}</p>
                           {r.error && <p className="text-red-400/80 mt-0.5">{r.error}</p>}
                         </div>
-                        <span className="text-muted-foreground/50 shrink-0 whitespace-nowrap">
-                          {new Date(r.sentAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
-                        </span>
+                        <div className="flex flex-col items-end gap-1.5 shrink-0">
+                          <span className="text-muted-foreground/50 whitespace-nowrap text-[10px]">
+                            {new Date(r.sentAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
+                          </span>
+                          {r.status === "failed" && (
+                            <button
+                              onClick={() => handleRetry(r)}
+                              title="Retry this message"
+                              className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded border border-red-400/30 text-red-400/80 hover:text-red-300 hover:border-red-300/50 hover:bg-red-400/5 transition-colors"
+                            >
+                              <RotateCcw className="w-2.5 h-2.5" /> Retry
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
