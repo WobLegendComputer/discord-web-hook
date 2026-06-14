@@ -4,7 +4,7 @@ import {
   Trash2, Plus, Send, Webhook, ImageIcon, UserCircle2,
   ChevronDown, ChevronUp, LayoutTemplate, GripVertical, X,
   Clock, CalendarClock, CheckCircle2, XCircle,
-  BookMarked, BookmarkPlus, FolderOpen,
+  BookMarked, BookmarkPlus, FolderOpen, Copy,
   Zap, Radio, History, Eraser, RotateCcw,
   Activity, Loader2,
 } from "lucide-react";
@@ -397,6 +397,18 @@ export default function WebhookSender() {
     const tpl = templates.find((t) => t.id === id);
     setTemplates((prev) => prev.filter((t) => t.id !== id));
     toast.success(`Template "${tpl?.name}" deleted.`);
+  };
+
+  const handleDuplicateTemplate = (tpl: Template) => {
+    const copy: Template = {
+      ...tpl,
+      id: crypto.randomUUID(),
+      name: `${tpl.name} (copy)`,
+      createdAt: Date.now(),
+      embedFields: tpl.embedFields.map((f) => ({ ...f, id: crypto.randomUUID() })),
+    };
+    setTemplates((prev) => [...prev, copy]);
+    toast.success(`Duplicated "${tpl.name}".`);
   };
 
   // ── send now ──
@@ -1187,6 +1199,13 @@ export default function WebhookSender() {
                         >
                           <FolderOpen className="w-3.5 h-3.5" />
                           Load
+                        </button>
+                        <button
+                          onClick={() => handleDuplicateTemplate(tpl)}
+                          title="Duplicate template"
+                          className="w-8 h-8 flex items-center justify-center rounded-md text-muted-foreground/40 hover:text-foreground hover:bg-muted transition-colors"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
                         </button>
                         <button
                           onClick={() => handleDeleteTemplate(tpl.id)}
