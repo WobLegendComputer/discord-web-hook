@@ -1,0 +1,8 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "PgAkHMRo0kuGwERQMKoSf"
+uri = "file://discord-webhook-sender.tar.gz"
+type = "unspecified"
+title = "Discord Webhook Sender — source code"
