@@ -1,10 +1,11 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { toast } from "sonner";
 import {
   Trash2, Plus, Send, Webhook, ImageIcon, UserCircle2,
   ChevronDown, ChevronUp, LayoutTemplate, GripVertical, X,
   Clock, CalendarClock, CheckCircle2, XCircle,
   BookMarked, BookmarkPlus, FolderOpen, Copy, Pencil, Check,
+  Download, Upload,
   Zap, Radio, History, Eraser, RotateCcw,
   Activity, Loader2,
 } from "lucide-react";
@@ -188,7 +189,8 @@ export default function WebhookSender() {
   const [scheduled, setScheduled] = useState<ScheduledMessage[]>(loadScheduled);
   const [scheduleOpen, setScheduleOpen] = useState(true);
   const [ticker, setTicker] = useState(0);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const timerRef   = useRef<ReturnType<typeof setInterval> | null>(null);
+  const importRef  = useRef<HTMLInputElement | null>(null);
 
   // send history
   const [sentHistory, setSentHistory] = useState<SentRecord[]>(loadHistory);
@@ -427,6 +429,62 @@ export default function WebhookSender() {
   };
 
   const cancelRename = () => { setRenamingId(null); setRenameValue(""); };
+
+  // ── template export / import ──
+  const handleExportTemplates = useCallback(() => {
+    const json = JSON.stringify(templates, null, 2);
+    const blob = new Blob([json], { type: "application/json" });
+    const url  = URL.createObjectURL(blob);
+    const a    = document.createElement("a");
+    a.href     = url;
+    a.download = `discord-templates-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success(`Exported ${templates.length} template${templates.length === 1 ? "" : "s"}.`);
+  }, [templates]);
+
+  const handleImportTemplates = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(reader.result as string);
+        if (!Array.isArray(parsed)) { toast.error("Invalid file — expected a JSON array."); return; }
+        const valid = parsed.filter(
+          (t): t is Template =>
+            typeof t === "object" && t !== null &&
+            typeof t.name === "string" &&
+            typeof t.message === "string"
+        );
+        if (valid.length === 0) { toast.error("No valid templates found in file."); return; }
+        const imported = valid.map((t) => ({
+          ...t,
+          id: crypto.randomUUID(),
+          createdAt: Date.now(),
+          embedFields: Array.isArray(t.embedFields)
+            ? t.embedFields.map((f) => ({ ...f, id: crypto.randomUUID() }))
+            : [],
+          embedEnabled:    t.embedEnabled    ?? false,
+          embedTitle:      t.embedTitle      ?? "",
+          embedDescription:t.embedDescription?? "",
+          embedColor:      t.embedColor      ?? "#5865F2",
+          embedUrl:        t.embedUrl        ?? "",
+          embedAuthorName: t.embedAuthorName ?? "",
+          embedAuthorIcon: t.embedAuthorIcon ?? "",
+          embedThumbnail:  t.embedThumbnail  ?? "",
+          embedImage:      t.embedImage      ?? "",
+          embedFooter:     t.embedFooter     ?? "",
+          avatarUrl:       t.avatarUrl       ?? "",
+          username:        t.username        ?? "",
+        }));
+        setTemplates((prev) => [...prev, ...imported]);
+        toast.success(`Imported ${imported.length} template${imported.length === 1 ? "" : "s"}.`);
+      } catch { toast.error("Could not parse file — make sure it's valid JSON."); }
+      finally   { if (importRef.current) importRef.current.value = ""; }
+    };
+    reader.readAsText(file);
+  }, []);
 
   // ── send now ──
   const handleSend = async () => {
@@ -1152,9 +1210,9 @@ export default function WebhookSender() {
 
         {/* ── Templates card ───────────────────────────────────────────── */}
         <div className="bg-card border border-border rounded-2xl shadow-lg overflow-hidden">
-          <button
+          <div
             onClick={() => setTemplatesOpen((o) => !o)}
-            className="w-full flex items-center justify-between px-5 py-4 hover:bg-muted/40 transition-colors"
+            className="w-full flex items-center justify-between px-5 py-4 hover:bg-muted/40 transition-colors cursor-pointer select-none"
           >
             <div className="flex items-center gap-2.5">
               <div className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${templates.length > 0 ? "bg-primary/20" : "bg-muted"}`}>
@@ -1167,8 +1225,33 @@ export default function WebhookSender() {
                 </p>
               </div>
             </div>
-            {templatesOpen ? <ChevronUp className="w-4 h-4 text-muted-foreground" /> : <ChevronDown className="w-4 h-4 text-muted-foreground" />}
-          </button>
+            <div className="flex items-center gap-1.5">
+              {templates.length > 0 && (
+                <button
+                  onClick={(e) => { e.stopPropagation(); handleExportTemplates(); }}
+                  title="Export templates as JSON"
+                  className="flex items-center gap-1 text-xs px-2 py-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" /> Export
+                </button>
+              )}
+              <label
+                onClick={(e) => e.stopPropagation()}
+                title="Import templates from JSON"
+                className="flex items-center gap-1 text-xs px-2 py-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" /> Import
+                <input
+                  ref={importRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={handleImportTemplates}
+                />
+              </label>
+              {templatesOpen ? <ChevronUp className="w-4 h-4 text-muted-foreground ml-1" /> : <ChevronDown className="w-4 h-4 text-muted-foreground ml-1" />}
+            </div>
+          </div>
 
           {templatesOpen && (
             <div className="border-t border-border">
