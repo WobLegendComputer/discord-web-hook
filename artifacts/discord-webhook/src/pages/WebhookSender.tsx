@@ -3,7 +3,8 @@ import { toast } from "sonner";
 import {
   Trash2, Plus, Send, Webhook, ImageIcon, UserCircle2,
   ChevronDown, ChevronUp, LayoutTemplate, GripVertical, X,
-  Clock, CalendarClock, CheckCircle2, XCircle, AlertCircle,
+  Clock, CalendarClock, CheckCircle2, XCircle,
+  BookMarked, BookmarkPlus, FolderOpen,
 } from "lucide-react";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
@@ -17,6 +18,26 @@ import {
 interface SavedWebhook { id: string; name: string; url: string; }
 
 interface EmbedField { id: string; name: string; value: string; inline: boolean; }
+
+interface Template {
+  id: string;
+  name: string;
+  createdAt: number;
+  username: string;
+  avatarUrl: string;
+  message: string;
+  embedEnabled: boolean;
+  embedTitle: string;
+  embedDescription: string;
+  embedColor: string;
+  embedUrl: string;
+  embedAuthorName: string;
+  embedAuthorIcon: string;
+  embedThumbnail: string;
+  embedImage: string;
+  embedFooter: string;
+  embedFields: EmbedField[];
+}
 
 interface ScheduledMessage {
   id: string;
@@ -44,6 +65,12 @@ function loadScheduled(): ScheduledMessage[] {
   try { return JSON.parse(localStorage.getItem(SCHEDULE_KEY) ?? "[]"); } catch { return []; }
 }
 function saveScheduled(s: ScheduledMessage[]) { localStorage.setItem(SCHEDULE_KEY, JSON.stringify(s)); }
+
+const TEMPLATES_KEY = "discord_templates";
+function loadTemplates(): Template[] {
+  try { return JSON.parse(localStorage.getItem(TEMPLATES_KEY) ?? "[]"); } catch { return []; }
+}
+function saveTemplates(t: Template[]) { localStorage.setItem(TEMPLATES_KEY, JSON.stringify(t)); }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -121,6 +148,12 @@ export default function WebhookSender() {
   const [embedFooter, setEmbedFooter]           = useState("");
   const [embedFields, setEmbedFields]           = useState<EmbedField[]>([]);
 
+  // templates
+  const [templates, setTemplates]           = useState<Template[]>(loadTemplates);
+  const [templatesOpen, setTemplatesOpen]   = useState(true);
+  const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
+  const [templateName, setTemplateName]     = useState("");
+
   // scheduling
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
   const [scheduleDatetime, setScheduleDatetime] = useState(localDatetimeMin);
@@ -139,6 +172,9 @@ export default function WebhookSender() {
 
   // ── persist scheduled ──
   useEffect(() => { saveScheduled(scheduled); }, [scheduled]);
+
+  // ── persist templates ──
+  useEffect(() => { saveTemplates(templates); }, [templates]);
 
   // ── polling loop (every 10s) ──
   useEffect(() => {
@@ -243,6 +279,51 @@ export default function WebhookSender() {
     setWebhooks((prev) => prev.filter((w) => w.id !== id));
     setDeleteTarget(null);
     toast.success(`Webhook "${hook?.name}" removed.`);
+  };
+
+  // ── templates ──
+  const handleSaveTemplate = () => {
+    const trimName = templateName.trim();
+    if (!trimName) { toast.error("Give the template a name."); return; }
+    const tpl: Template = {
+      id: crypto.randomUUID(),
+      name: trimName,
+      createdAt: Date.now(),
+      username, avatarUrl, message,
+      embedEnabled, embedTitle, embedDescription, embedColor,
+      embedUrl, embedAuthorName, embedAuthorIcon,
+      embedThumbnail, embedImage, embedFooter,
+      embedFields: embedFields.map((f) => ({ ...f, id: crypto.randomUUID() })),
+    };
+    setTemplates((prev) => [...prev, tpl]);
+    setTemplateName("");
+    setSaveTemplateOpen(false);
+    toast.success(`Template "${trimName}" saved.`);
+  };
+
+  const handleLoadTemplate = (tpl: Template) => {
+    setUsername(tpl.username);
+    setAvatarUrl(tpl.avatarUrl); setAvatarErr(false);
+    setMessage(tpl.message);
+    setEmbedEnabled(tpl.embedEnabled);
+    setEmbedOpen(true);
+    setEmbedTitle(tpl.embedTitle);
+    setEmbedDescription(tpl.embedDescription);
+    setEmbedColor(tpl.embedColor); setEmbedColorHex(tpl.embedColor);
+    setEmbedUrl(tpl.embedUrl);
+    setEmbedAuthorName(tpl.embedAuthorName);
+    setEmbedAuthorIcon(tpl.embedAuthorIcon);
+    setEmbedThumbnail(tpl.embedThumbnail);
+    setEmbedImage(tpl.embedImage);
+    setEmbedFooter(tpl.embedFooter);
+    setEmbedFields(tpl.embedFields.map((f) => ({ ...f, id: crypto.randomUUID() })));
+    toast.success(`Template "${tpl.name}" loaded.`);
+  };
+
+  const handleDeleteTemplate = (id: string) => {
+    const tpl = templates.find((t) => t.id === id);
+    setTemplates((prev) => prev.filter((t) => t.id !== id));
+    toast.success(`Template "${tpl?.name}" deleted.`);
   };
 
   // ── send now ──
@@ -428,8 +509,15 @@ export default function WebhookSender() {
             </div>
           </div>
 
-          {/* Schedule toggle row */}
-          <div className="px-5 pb-3">
+          {/* Save as Template + Schedule row */}
+          <div className="px-5 pb-3 flex items-center gap-2">
+            <button
+              onClick={() => { setSaveTemplateOpen(true); setTemplateName(""); }}
+              className="flex items-center gap-2 text-xs px-3 py-1.5 rounded-full border border-border text-muted-foreground hover:text-foreground hover:border-foreground/30 transition-colors"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5" />
+              Save as template
+            </button>
             <button
               onClick={() => setScheduleEnabled((v) => !v)}
               className={`flex items-center gap-2 text-xs px-3 py-1.5 rounded-full border transition-colors ${
@@ -761,6 +849,89 @@ export default function WebhookSender() {
           )}
         </div>
 
+        {/* ── Templates card ───────────────────────────────────────────── */}
+        <div className="bg-card border border-border rounded-2xl shadow-lg overflow-hidden">
+          <button
+            onClick={() => setTemplatesOpen((o) => !o)}
+            className="w-full flex items-center justify-between px-5 py-4 hover:bg-muted/40 transition-colors"
+          >
+            <div className="flex items-center gap-2.5">
+              <div className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${templates.length > 0 ? "bg-primary/20" : "bg-muted"}`}>
+                <BookMarked className={`w-4 h-4 ${templates.length > 0 ? "text-primary" : "text-muted-foreground"}`} />
+              </div>
+              <div className="text-left">
+                <p className="text-sm font-semibold text-foreground">Templates</p>
+                <p className="text-xs text-muted-foreground">
+                  {templates.length === 0 ? "No saved templates" : `${templates.length} saved template${templates.length === 1 ? "" : "s"}`}
+                </p>
+              </div>
+            </div>
+            {templatesOpen ? <ChevronUp className="w-4 h-4 text-muted-foreground" /> : <ChevronDown className="w-4 h-4 text-muted-foreground" />}
+          </button>
+
+          {templatesOpen && (
+            <div className="border-t border-border">
+              {templates.length === 0 ? (
+                <div className="px-5 py-8 text-center">
+                  <BookMarked className="w-8 h-8 text-muted-foreground/30 mx-auto mb-2" />
+                  <p className="text-sm text-muted-foreground/60">No templates saved yet.</p>
+                  <p className="text-xs text-muted-foreground/40 mt-1">Click <strong className="text-muted-foreground/60">Save as template</strong> to snapshot the current form.</p>
+                </div>
+              ) : (
+                <div className="divide-y divide-border">
+                  {templates.map((tpl) => (
+                    <div key={tpl.id} className="px-5 py-3 flex items-start gap-3 group hover:bg-muted/20 transition-colors">
+                      <div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center shrink-0 mt-0.5">
+                        <BookMarked className="w-4 h-4 text-primary" />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-semibold text-foreground truncate">{tpl.name}</p>
+                        <div className="flex flex-wrap gap-1.5 mt-1">
+                          {tpl.message && (
+                            <span className="text-[10px] bg-muted px-1.5 py-0.5 rounded text-muted-foreground truncate max-w-[180px]">
+                              💬 {tpl.message.slice(0, 40)}{tpl.message.length > 40 ? "…" : ""}
+                            </span>
+                          )}
+                          {tpl.embedEnabled && (
+                            <span className="text-[10px] bg-primary/10 text-primary px-1.5 py-0.5 rounded">
+                              📋 {tpl.embedTitle || "Embed"}
+                            </span>
+                          )}
+                          {tpl.username && (
+                            <span className="text-[10px] bg-muted px-1.5 py-0.5 rounded text-muted-foreground">
+                              👤 {tpl.username}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[10px] text-muted-foreground/40 mt-1">
+                          Saved {new Date(tpl.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
+                        </p>
+                      </div>
+                      <div className="flex gap-1 shrink-0">
+                        <button
+                          onClick={() => handleLoadTemplate(tpl)}
+                          title="Load template"
+                          className="flex items-center gap-1 px-2.5 h-8 rounded-md text-xs bg-primary/10 text-primary hover:bg-primary/20 transition-colors font-medium"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" />
+                          Load
+                        </button>
+                        <button
+                          onClick={() => handleDeleteTemplate(tpl.id)}
+                          title="Delete template"
+                          className="w-8 h-8 flex items-center justify-center rounded-md text-muted-foreground/40 hover:text-destructive hover:bg-destructive/10 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
       </div>
 
       {/* ── Add Webhook dialog ─────────────────────────────────────────── */}
@@ -790,6 +961,34 @@ export default function WebhookSender() {
             <button onClick={handleAddWebhook}
               className="px-4 h-9 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 transition-opacity">
               Save Webhook
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── Save Template dialog ───────────────────────────────────────── */}
+      <Dialog open={saveTemplateOpen} onOpenChange={(open) => { setSaveTemplateOpen(open); if (!open) setTemplateName(""); }}>
+        <DialogContent className="sm:max-w-sm bg-card border-border">
+          <DialogHeader><DialogTitle className="text-foreground">Save as Template</DialogTitle></DialogHeader>
+          <p className="text-xs text-muted-foreground -mt-1 pb-1">
+            Snapshots the current message, embed, username, and avatar so you can reload them in one click.
+          </p>
+          <div className="py-2">
+            <label className={labelCls}>Template Name</label>
+            <input type="text" value={templateName} onChange={(e) => setTemplateName(e.target.value)}
+              placeholder="e.g. Weekly Update, Announcement…"
+              className={inputCls}
+              onKeyDown={(e) => e.key === "Enter" && handleSaveTemplate()}
+              autoFocus />
+          </div>
+          <DialogFooter className="gap-2">
+            <button onClick={() => { setSaveTemplateOpen(false); setTemplateName(""); }}
+              className="px-4 h-9 rounded-md text-sm text-muted-foreground hover:text-foreground hover:bg-muted transition-colors">
+              Cancel
+            </button>
+            <button onClick={handleSaveTemplate}
+              className="px-4 h-9 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 transition-opacity">
+              Save Template
             </button>
           </DialogFooter>
         </DialogContent>
