@@ -4,7 +4,7 @@ import {
   Trash2, Plus, Send, Webhook, ImageIcon, UserCircle2,
   ChevronDown, ChevronUp, LayoutTemplate, GripVertical, X,
   Clock, CalendarClock, CheckCircle2, XCircle,
-  BookMarked, BookmarkPlus, FolderOpen, Copy,
+  BookMarked, BookmarkPlus, FolderOpen, Copy, Pencil, Check,
   Zap, Radio, History, Eraser, RotateCcw,
   Activity, Loader2,
 } from "lucide-react";
@@ -179,6 +179,8 @@ export default function WebhookSender() {
   const [templatesOpen, setTemplatesOpen]   = useState(true);
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [templateName, setTemplateName]     = useState("");
+  const [renamingId, setRenamingId]         = useState<string | null>(null);
+  const [renameValue, setRenameValue]       = useState("");
 
   // scheduling
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
@@ -410,6 +412,21 @@ export default function WebhookSender() {
     setTemplates((prev) => [...prev, copy]);
     toast.success(`Duplicated "${tpl.name}".`);
   };
+
+  const startRename = (tpl: Template) => {
+    setRenamingId(tpl.id);
+    setRenameValue(tpl.name);
+  };
+
+  const commitRename = (id: string) => {
+    const trimmed = renameValue.trim();
+    if (!trimmed) { toast.error("Name can't be empty."); return; }
+    setTemplates((prev) => prev.map((t) => t.id === id ? { ...t, name: trimmed } : t));
+    setRenamingId(null);
+    toast.success("Template renamed.");
+  };
+
+  const cancelRename = () => { setRenamingId(null); setRenameValue(""); };
 
   // ── send now ──
   const handleSend = async () => {
@@ -1169,28 +1186,62 @@ export default function WebhookSender() {
                         <BookMarked className="w-4 h-4 text-primary" />
                       </div>
                       <div className="flex-1 min-w-0">
-                        <p className="text-sm font-semibold text-foreground truncate">{tpl.name}</p>
-                        <div className="flex flex-wrap gap-1.5 mt-1">
-                          {tpl.message && (
-                            <span className="text-[10px] bg-muted px-1.5 py-0.5 rounded text-muted-foreground truncate max-w-[180px]">
-                              💬 {tpl.message.slice(0, 40)}{tpl.message.length > 40 ? "…" : ""}
-                            </span>
-                          )}
-                          {tpl.embedEnabled && (
-                            <span className="text-[10px] bg-primary/10 text-primary px-1.5 py-0.5 rounded">
-                              📋 {tpl.embedTitle || "Embed"}
-                            </span>
-                          )}
-                          {tpl.username && (
-                            <span className="text-[10px] bg-muted px-1.5 py-0.5 rounded text-muted-foreground">
-                              👤 {tpl.username}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[10px] text-muted-foreground/40 mt-1">
-                          Saved {new Date(tpl.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
-                        </p>
+                        {renamingId === tpl.id ? (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              autoFocus
+                              value={renameValue}
+                              onChange={(e) => setRenameValue(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") commitRename(tpl.id);
+                                if (e.key === "Escape") cancelRename();
+                              }}
+                              className="flex-1 h-7 px-2 text-sm rounded-md bg-muted border border-primary focus:outline-none focus:ring-1 focus:ring-primary text-foreground"
+                            />
+                            <button onClick={() => commitRename(tpl.id)} title="Confirm rename"
+                              className="w-7 h-7 flex items-center justify-center rounded-md text-green-400 hover:bg-green-400/10 transition-colors">
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button onClick={cancelRename} title="Cancel rename"
+                              className="w-7 h-7 flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors">
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5 group/name">
+                            <p className="text-sm font-semibold text-foreground truncate">{tpl.name}</p>
+                            <button onClick={() => startRename(tpl)} title="Rename template"
+                              className="opacity-0 group-hover/name:opacity-100 transition-opacity text-muted-foreground/40 hover:text-foreground shrink-0">
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+                        {renamingId !== tpl.id && (
+                          <>
+                            <div className="flex flex-wrap gap-1.5 mt-1">
+                              {tpl.message && (
+                                <span className="text-[10px] bg-muted px-1.5 py-0.5 rounded text-muted-foreground truncate max-w-[180px]">
+                                  💬 {tpl.message.slice(0, 40)}{tpl.message.length > 40 ? "…" : ""}
+                                </span>
+                              )}
+                              {tpl.embedEnabled && (
+                                <span className="text-[10px] bg-primary/10 text-primary px-1.5 py-0.5 rounded">
+                                  📋 {tpl.embedTitle || "Embed"}
+                                </span>
+                              )}
+                              {tpl.username && (
+                                <span className="text-[10px] bg-muted px-1.5 py-0.5 rounded text-muted-foreground">
+                                  👤 {tpl.username}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[10px] text-muted-foreground/40 mt-1">
+                              Saved {new Date(tpl.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
+                            </p>
+                          </>
+                        )}
                       </div>
+                      {renamingId !== tpl.id && (
                       <div className="flex gap-1 shrink-0">
                         <button
                           onClick={() => handleLoadTemplate(tpl)}
@@ -1208,6 +1259,13 @@ export default function WebhookSender() {
                           <Copy className="w-3.5 h-3.5" />
                         </button>
                         <button
+                          onClick={() => startRename(tpl)}
+                          title="Rename template"
+                          className="w-8 h-8 flex items-center justify-center rounded-md text-muted-foreground/40 hover:text-foreground hover:bg-muted transition-colors"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
                           onClick={() => handleDeleteTemplate(tpl.id)}
                           title="Delete template"
                           className="w-8 h-8 flex items-center justify-center rounded-md text-muted-foreground/40 hover:text-destructive hover:bg-destructive/10 transition-colors"
@@ -1215,6 +1273,7 @@ export default function WebhookSender() {
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
+                      )}
                     </div>
                   ))}
                 </div>
