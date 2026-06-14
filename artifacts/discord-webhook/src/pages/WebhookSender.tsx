@@ -6,6 +6,7 @@ import {
   Clock, CalendarClock, CheckCircle2, XCircle,
   BookMarked, BookmarkPlus, FolderOpen,
   Zap, Radio, History, Eraser, RotateCcw,
+  Activity, Loader2,
 } from "lucide-react";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
@@ -147,6 +148,9 @@ export default function WebhookSender() {
   const [newName, setNewName]           = useState("");
   const [newUrl, setNewUrl]             = useState("");
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+
+  // webhook health status
+  const [webhookStatus, setWebhookStatus] = useState<Record<string, "checking" | "ok" | "error">>({});
 
   // sender fields
   const [username, setUsername]     = useState("");
@@ -551,6 +555,23 @@ export default function WebhookSender() {
     if (/^#[0-9A-Fa-f]{6}$/.test(val)) setEmbedColor(val);
   };
 
+  // ── webhook health check ──
+  const checkWebhook = async (id: string) => {
+    const hook = webhooks.find((w) => w.id === id);
+    if (!hook) return;
+    setWebhookStatus((prev) => ({ ...prev, [id]: "checking" }));
+    try {
+      const res = await fetch(hook.url, { method: "GET" });
+      setWebhookStatus((prev) => ({ ...prev, [id]: res.ok ? "ok" : "error" }));
+    } catch {
+      setWebhookStatus((prev) => ({ ...prev, [id]: "error" }));
+    }
+  };
+
+  const checkAllWebhooks = () => {
+    webhooks.forEach((w) => checkWebhook(w.id));
+  };
+
   const pendingCount = scheduled.filter((s) => s.status === "pending").length;
 
   // ────────────────────────────────────────────────────────────────────────────
@@ -614,15 +635,39 @@ export default function WebhookSender() {
                   </SelectContent>
                 </Select>
                 {selectedWebhook && (
-                  <button onClick={() => setDeleteTarget(selectedId)}
-                    className="w-10 h-10 flex items-center justify-center rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors">
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <>
+                    <button
+                      onClick={() => checkWebhook(selectedId)}
+                      disabled={webhookStatus[selectedId] === "checking"}
+                      title="Check if this webhook is still valid"
+                      className="w-10 h-10 flex items-center justify-center rounded-md text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors disabled:opacity-50"
+                    >
+                      {webhookStatus[selectedId] === "checking"
+                        ? <Loader2 className="w-4 h-4 animate-spin" />
+                        : <Activity className="w-4 h-4" />}
+                    </button>
+                    <button onClick={() => setDeleteTarget(selectedId)}
+                      className="w-10 h-10 flex items-center justify-center rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors">
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </>
                 )}
               </div>
             )}
             {!broadcastMode && selectedWebhook && (
-              <p className="mt-2 text-xs text-muted-foreground font-mono truncate">{selectedWebhook.url}</p>
+              <div className="mt-2 flex items-center gap-2">
+                <p className="text-xs text-muted-foreground font-mono truncate flex-1">{selectedWebhook.url}</p>
+                {webhookStatus[selectedId] === "ok" && (
+                  <span className="flex items-center gap-1 text-[10px] text-green-400 shrink-0">
+                    <CheckCircle2 className="w-3 h-3" /> Valid
+                  </span>
+                )}
+                {webhookStatus[selectedId] === "error" && (
+                  <span className="flex items-center gap-1 text-[10px] text-red-400 shrink-0">
+                    <XCircle className="w-3 h-3" /> Invalid / deleted
+                  </span>
+                )}
+              </div>
             )}
 
             {/* Broadcast checklist */}
@@ -631,14 +676,26 @@ export default function WebhookSender() {
                 {webhooks.length === 0 && (
                   <p className="text-sm text-muted-foreground/60 py-2 text-center">No webhooks saved yet — click Add above.</p>
                 )}
-                {webhooks.length > 1 && (
-                  <button onClick={toggleSelectAll}
-                    className="text-xs text-primary hover:underline mb-1">
-                    {selectedIds.size === webhooks.length ? "Deselect all" : "Select all"}
-                  </button>
+                {webhooks.length > 0 && (
+                  <div className="flex items-center justify-between mb-1.5">
+                    {webhooks.length > 1 && (
+                      <button onClick={toggleSelectAll}
+                        className="text-xs text-primary hover:underline">
+                        {selectedIds.size === webhooks.length ? "Deselect all" : "Select all"}
+                      </button>
+                    )}
+                    <button
+                      onClick={checkAllWebhooks}
+                      className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors ml-auto"
+                      title="Ping all webhooks to check validity"
+                    >
+                      <Activity className="w-3 h-3" /> Check all
+                    </button>
+                  </div>
                 )}
                 {webhooks.map((w) => {
-                  const checked = selectedIds.has(w.id);
+                  const checked  = selectedIds.has(w.id);
+                  const status   = webhookStatus[w.id];
                   return (
                     <label key={w.id}
                       className={`flex items-center gap-3 px-3 py-2.5 rounded-lg cursor-pointer border transition-colors ${
@@ -647,7 +704,12 @@ export default function WebhookSender() {
                       <input type="checkbox" checked={checked} onChange={() => toggleBroadcastId(w.id)}
                         className="w-4 h-4 accent-primary rounded shrink-0" />
                       <div className="flex-1 min-w-0">
-                        <p className={`text-sm font-medium truncate ${checked ? "text-foreground" : "text-muted-foreground"}`}>{w.name}</p>
+                        <div className="flex items-center gap-1.5">
+                          <p className={`text-sm font-medium truncate ${checked ? "text-foreground" : "text-muted-foreground"}`}>{w.name}</p>
+                          {status === "checking" && <Loader2 className="w-3 h-3 text-muted-foreground animate-spin shrink-0" />}
+                          {status === "ok"       && <CheckCircle2 className="w-3 h-3 text-green-400 shrink-0" />}
+                          {status === "error"    && <XCircle      className="w-3 h-3 text-red-400   shrink-0" />}
+                        </div>
                         <p className="text-[10px] text-muted-foreground/50 font-mono truncate">{w.url}</p>
                       </div>
                       <button onClick={(e) => { e.preventDefault(); setDeleteTarget(w.id); }}
