@@ -5,6 +5,7 @@ import {
   ChevronDown, ChevronUp, LayoutTemplate, GripVertical, X,
   Clock, CalendarClock, CheckCircle2, XCircle,
   BookMarked, BookmarkPlus, FolderOpen,
+  Zap, Radio,
 } from "lucide-react";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
@@ -119,11 +120,13 @@ const labelCls =
 
 export default function WebhookSender() {
   // webhooks
-  const [webhooks, setWebhooks]     = useState<SavedWebhook[]>(loadWebhooks);
-  const [selectedId, setSelectedId] = useState<string>("");
-  const [addOpen, setAddOpen]       = useState(false);
-  const [newName, setNewName]       = useState("");
-  const [newUrl, setNewUrl]         = useState("");
+  const [webhooks, setWebhooks]         = useState<SavedWebhook[]>(loadWebhooks);
+  const [selectedId, setSelectedId]     = useState<string>("");
+  const [broadcastMode, setBroadcastMode] = useState(false);
+  const [selectedIds, setSelectedIds]   = useState<Set<string>>(new Set());
+  const [addOpen, setAddOpen]           = useState(false);
+  const [newName, setNewName]           = useState("");
+  const [newUrl, setNewUrl]             = useState("");
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
 
   // sender fields
@@ -218,6 +221,22 @@ export default function WebhookSender() {
   }, [ticker]);
 
   const selectedWebhook = webhooks.find((w) => w.id === selectedId);
+  const activeWebhooks  = broadcastMode
+    ? webhooks.filter((w) => selectedIds.has(w.id))
+    : selectedWebhook ? [selectedWebhook] : [];
+
+  const toggleBroadcastId = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      next.has(id) ? next.delete(id) : next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    if (selectedIds.size === webhooks.length) setSelectedIds(new Set());
+    else setSelectedIds(new Set(webhooks.map((w) => w.id)));
+  };
 
   // ── build payload from current form state ──
   const buildPayload = (forEmbed = true): Record<string, unknown> => {
@@ -255,7 +274,7 @@ export default function WebhookSender() {
     message.trim().length > 0 ||
     (embedEnabled && (embedTitle.trim() || embedDescription.trim() || embedFields.length > 0));
 
-  const canSend = !!selectedWebhook && !sending && hasContent && message.length <= 2000;
+  const canSend = activeWebhooks.length > 0 && !sending && hasContent && message.length <= 2000;
 
   // ── add / delete webhooks ──
   const handleAddWebhook = () => {
@@ -328,24 +347,40 @@ export default function WebhookSender() {
 
   // ── send now ──
   const handleSend = async () => {
-    if (!selectedWebhook) { toast.error("Select a webhook first."); return; }
+    if (activeWebhooks.length === 0) { toast.error("Select at least one webhook."); return; }
     if (!hasContent) { toast.error("Add a message or enable an embed with content."); return; }
     if (message.length > 2000) { toast.error("Message exceeds 2000 characters."); return; }
 
     setSending(true);
     try {
       const payload = buildPayload();
-      const res = await fetch(selectedWebhook.url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (res.ok || res.status === 204) {
-        toast.success("Message sent to Discord!");
-        setMessage("");
+      const body = JSON.stringify(payload);
+      const headers = { "Content-Type": "application/json" };
+
+      if (broadcastMode && activeWebhooks.length > 1) {
+        const results = await Promise.allSettled(
+          activeWebhooks.map((w) => fetch(w.url, { method: "POST", headers, body }))
+        );
+        const okCount = results.filter(
+          (r) => r.status === "fulfilled" && (r.value.ok || r.value.status === 204)
+        ).length;
+        const failCount = activeWebhooks.length - okCount;
+        if (failCount === 0) {
+          toast.success(`Sent to all ${okCount} channels!`);
+          setMessage("");
+        } else {
+          toast.error(`${okCount}/${activeWebhooks.length} sent — ${failCount} failed`);
+        }
       } else {
-        const body = await res.json().catch(() => ({}));
-        toast.error(`Discord error ${res.status}: ${body.message ?? res.statusText}`);
+        const w = activeWebhooks[0];
+        const res = await fetch(w.url, { method: "POST", headers, body });
+        if (res.ok || res.status === 204) {
+          toast.success(`Message sent to ${w.name}!`);
+          setMessage("");
+        } else {
+          const err = await res.json().catch(() => ({}));
+          toast.error(`Discord error ${res.status}: ${err.message ?? res.statusText}`);
+        }
       }
     } catch { toast.error("Network error — could not reach Discord."); }
     finally { setSending(false); }
@@ -353,7 +388,7 @@ export default function WebhookSender() {
 
   // ── schedule ──
   const handleSchedule = () => {
-    if (!selectedWebhook) { toast.error("Select a webhook first."); return; }
+    if (activeWebhooks.length === 0) { toast.error("Select at least one webhook."); return; }
     if (!hasContent) { toast.error("Add a message or enable an embed with content."); return; }
     if (message.length > 2000) { toast.error("Message exceeds 2000 characters."); return; }
 
@@ -364,20 +399,24 @@ export default function WebhookSender() {
     const preview = (payload.content as string | undefined) ??
       (embedEnabled ? (embedTitle || embedDescription || "Embed") : "") ?? "—";
 
-    const entry: ScheduledMessage = {
+    // create one entry per target webhook
+    const entries: ScheduledMessage[] = activeWebhooks.map((w) => ({
       id: crypto.randomUUID(),
-      webhookUrl: selectedWebhook.url,
-      webhookName: selectedWebhook.name,
+      webhookUrl: w.url,
+      webhookName: w.name,
       scheduledAt: ts,
       payload,
       previewText: preview.slice(0, 80),
-      status: "pending",
-    };
+      status: "pending" as const,
+    }));
 
-    setScheduled((prev) => [...prev, entry]);
+    setScheduled((prev) => [...prev, ...entries]);
     setScheduleDatetime(localDatetimeMin());
     setScheduleEnabled(false);
-    toast.success(`Scheduled for ${fmtDatetime(ts)}`);
+    const label = entries.length > 1
+      ? `${entries.length} messages scheduled for ${fmtDatetime(ts)}`
+      : `Scheduled for ${fmtDatetime(ts)}`;
+    toast.success(label);
   };
 
   const cancelScheduled = (id: string) => {
@@ -427,32 +466,94 @@ export default function WebhookSender() {
 
           {/* Webhook selector */}
           <div className="px-5 pt-5 pb-4 border-b border-border">
-            <label className={labelCls}>Webhook</label>
-            <div className="flex gap-2">
-              <Select value={selectedId} onValueChange={setSelectedId}>
-                <SelectTrigger className="flex-1 bg-muted border-0 h-10 text-sm focus:ring-primary">
-                  <SelectValue placeholder="Select a webhook…" />
-                </SelectTrigger>
-                <SelectContent>
-                  {webhooks.length === 0 && (
-                    <div className="px-3 py-4 text-center text-sm text-muted-foreground">No webhooks saved yet</div>
-                  )}
-                  {webhooks.map((w) => <SelectItem key={w.id} value={w.id}>{w.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
-              <button onClick={() => setAddOpen(true)}
-                className="flex items-center gap-1.5 px-3 h-10 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 transition-opacity">
-                <Plus className="w-4 h-4" /> Add
-              </button>
-              {selectedWebhook && (
-                <button onClick={() => setDeleteTarget(selectedId)}
-                  className="w-10 h-10 flex items-center justify-center rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors">
-                  <Trash2 className="w-4 h-4" />
+            <div className="flex items-center justify-between mb-2">
+              <label className={`${labelCls} mb-0`}>
+                {broadcastMode ? "Channels to blast" : "Webhook"}
+              </label>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => { setBroadcastMode((v) => !v); setSelectedIds(new Set()); }}
+                  className={`flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border transition-colors ${
+                    broadcastMode
+                      ? "border-yellow-500/50 bg-yellow-500/10 text-yellow-400"
+                      : "border-border text-muted-foreground hover:text-foreground hover:border-foreground/30"
+                  }`}
+                  title="Toggle broadcast mode"
+                >
+                  <Zap className="w-3 h-3" />
+                  {broadcastMode ? "Broadcast on" : "Broadcast"}
                 </button>
-              )}
+                <button onClick={() => setAddOpen(true)}
+                  className="flex items-center gap-1.5 px-2.5 py-1 h-7 rounded-md bg-primary text-primary-foreground text-xs font-medium hover:opacity-90 transition-opacity">
+                  <Plus className="w-3 h-3" /> Add
+                </button>
+              </div>
             </div>
-            {selectedWebhook && (
+
+            {/* Single-select dropdown */}
+            {!broadcastMode && (
+              <div className="flex gap-2">
+                <Select value={selectedId} onValueChange={setSelectedId}>
+                  <SelectTrigger className="flex-1 bg-muted border-0 h-10 text-sm focus:ring-primary">
+                    <SelectValue placeholder="Select a webhook…" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {webhooks.length === 0 && (
+                      <div className="px-3 py-4 text-center text-sm text-muted-foreground">No webhooks saved yet</div>
+                    )}
+                    {webhooks.map((w) => <SelectItem key={w.id} value={w.id}>{w.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                {selectedWebhook && (
+                  <button onClick={() => setDeleteTarget(selectedId)}
+                    className="w-10 h-10 flex items-center justify-center rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors">
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            )}
+            {!broadcastMode && selectedWebhook && (
               <p className="mt-2 text-xs text-muted-foreground font-mono truncate">{selectedWebhook.url}</p>
+            )}
+
+            {/* Broadcast checklist */}
+            {broadcastMode && (
+              <div className="space-y-1">
+                {webhooks.length === 0 && (
+                  <p className="text-sm text-muted-foreground/60 py-2 text-center">No webhooks saved yet — click Add above.</p>
+                )}
+                {webhooks.length > 1 && (
+                  <button onClick={toggleSelectAll}
+                    className="text-xs text-primary hover:underline mb-1">
+                    {selectedIds.size === webhooks.length ? "Deselect all" : "Select all"}
+                  </button>
+                )}
+                {webhooks.map((w) => {
+                  const checked = selectedIds.has(w.id);
+                  return (
+                    <label key={w.id}
+                      className={`flex items-center gap-3 px-3 py-2.5 rounded-lg cursor-pointer border transition-colors ${
+                        checked ? "border-primary/40 bg-primary/5" : "border-border bg-muted/30 hover:bg-muted/60"
+                      }`}>
+                      <input type="checkbox" checked={checked} onChange={() => toggleBroadcastId(w.id)}
+                        className="w-4 h-4 accent-primary rounded shrink-0" />
+                      <div className="flex-1 min-w-0">
+                        <p className={`text-sm font-medium truncate ${checked ? "text-foreground" : "text-muted-foreground"}`}>{w.name}</p>
+                        <p className="text-[10px] text-muted-foreground/50 font-mono truncate">{w.url}</p>
+                      </div>
+                      <button onClick={(e) => { e.preventDefault(); setDeleteTarget(w.id); }}
+                        className="text-muted-foreground/30 hover:text-destructive transition-colors shrink-0">
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </label>
+                  );
+                })}
+                {selectedIds.size > 0 && (
+                  <p className="text-xs text-yellow-400/80 pt-1">
+                    ⚡ {selectedIds.size} channel{selectedIds.size > 1 ? "s" : ""} selected — message fires in parallel
+                  </p>
+                )}
+              </div>
             )}
           </div>
 
